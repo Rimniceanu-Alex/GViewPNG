@@ -15,10 +15,27 @@ namespace Type
         constexpr uint32 IDAT_Type = 0x54414449;
         constexpr uint32 IEND_Type = 0x444E4549;//Unique
         //Ancillary
-        constexpr uint32 acTL_Type = 0x4C546361;//Unique
+        constexpr uint32 acTL_Type = 0x4C546361;//Unique (APNG)
+        constexpr uint32 bKGD_Type = 0x44474B62;//Unique
         constexpr uint32 cHRM_Type = 0x4D524863;//Unique
-        constexpr uint32 cICP_Type = 0x50434963;//Unique
+        constexpr uint32 cICP_Type = 0x50434963;//Unique (PNG-3 HDR)
+        constexpr uint32 cLLI_Type = 0x494C4C63;//Unique (PNG-3 HDR)
+        constexpr uint32 eXIf_Type = 0x66495865;//Unique (PNG-3)
+        constexpr uint32 fcTL_Type = 0x4C546366;//Multiple (APNG)
+        constexpr uint32 fdAT_Type = 0x54416466;//Multiple (APNG)
         constexpr uint32 gAMA_Type = 0x414D4167;//Unique
+        constexpr uint32 hIST_Type = 0x54534968;//Unique
+        constexpr uint32 iCCP_Type = 0x50434369;//Unique
+        constexpr uint32 iTXt_Type = 0x74585469;//Multiple
+        constexpr uint32 mDCV_Type = 0x5643446D;//Unique (PNG-3 HDR)
+        constexpr uint32 pHYs_Type = 0x73594870;//Unique
+        constexpr uint32 sBIT_Type = 0x54494273;//Unique
+        constexpr uint32 sPLT_Type = 0x544C5073;//Multiple
+        constexpr uint32 sRGB_Type = 0x42475273;//Unique
+        constexpr uint32 tEXt_Type = 0x74584574;//Multiple
+        constexpr uint32 tIME_Type = 0x454D4974;//Unique
+        constexpr uint32 tRNS_Type = 0x534E5274;//Unique
+        constexpr uint32 zTXt_Type = 0x7458547A;//Multiple
 
         
 
@@ -42,6 +59,29 @@ namespace Type
             Value4 = 4,
             Value8 = 8,
             Value16 = 16,
+        };
+
+        enum class RenderingIntent: uint8{
+            Perceptual = 0,
+            RelativeColorimetric = 1,
+            Saturation = 2,
+            AbsoluteColorimetric = 3,
+        };
+
+        enum class PhysUnit: uint8{
+            Unknown = 0,
+            Meter = 1,
+        };
+
+        enum class DisposeOp: uint8{
+            None = 0,
+            Background = 1,
+            Previous = 2,
+        };
+
+        enum class BlendOp: uint8{
+            Source = 0,
+            Over = 1,
         };
 
         struct ChunkInfo{
@@ -70,34 +110,25 @@ namespace Type
             uint8 filter_method;
             uint8 interlace_method;
 
-            bool respects_color_type(){
+            bool respects_color_type() const{
                 switch(this->color_type){
                     case ColorType::GreyScale:{
-                        return true;
+                        return this->bit_depth == BitDepth::Value1 || this->bit_depth == BitDepth::Value2 ||
+                               this->bit_depth == BitDepth::Value4 || this->bit_depth == BitDepth::Value8 ||
+                               this->bit_depth == BitDepth::Value16;
                     };
                     case ColorType::TrueColor:{
-                        if(this->bit_depth==BitDepth::Value8 || this->bit_depth==BitDepth::Value16){
-                            return true;
-                        }
-                        return false;
+                        return this->bit_depth == BitDepth::Value8 || this->bit_depth == BitDepth::Value16;
                     };
                     case ColorType::IndexedColor:{
-                        if(this->bit_depth==BitDepth::Value16){
-                            return false;
-                        }
-                        return true;
+                        return this->bit_depth == BitDepth::Value1 || this->bit_depth == BitDepth::Value2 ||
+                               this->bit_depth == BitDepth::Value4 || this->bit_depth == BitDepth::Value8;
                     };
-                    case ColorType::GresycaleWithAlpha:{
-                        if(this->bit_depth==BitDepth::Value8 || this->bit_depth==BitDepth::Value16){
-                            return true;
-                        }
-                        return false;
+                    case ColorType::GreyscaleWithAlpha:{
+                        return this->bit_depth == BitDepth::Value8 || this->bit_depth == BitDepth::Value16;
                     };
                     case ColorType::TrueColorWithAlpha:{
-                        if(this->bit_depth==BitDepth::Value8 || this->bit_depth==BitDepth::Value16){
-                            return true;
-                        }
-                        return false;
+                        return this->bit_depth == BitDepth::Value8 || this->bit_depth == BitDepth::Value16;
                     };
                 }
                 return false;
@@ -126,8 +157,58 @@ namespace Type
             uint8 matrix_coefficients;
             uint8 video_full_range_flag;
         };
+
+        struct cLLI{
+            uint32 max_cll;
+            uint32 max_fall;
+        };
+
+        struct fcTL{
+            uint32 sequence_number;
+            uint32 width;
+            uint32 height;
+            uint32 x_offset;
+            uint32 y_offset;
+            uint16 delay_num;
+            uint16 delay_den;
+            DisposeOp dispose_op;
+            BlendOp blend_op;
+        };
+
         struct gAMA{
             uint32 image_gamma;
+        };
+
+        struct mDCV{
+            uint16 red_x;
+            uint16 red_y;
+            uint16 green_x;
+            uint16 green_y;
+            uint16 blue_x;
+            uint16 blue_y;
+            uint16 white_point_x;
+            uint16 white_point_y;
+            uint32 max_luminance;
+            uint32 min_luminance;
+        };
+
+        struct pHYs{
+            uint32 pixels_per_unit_x;
+            uint32 pixels_per_unit_y;
+            PhysUnit unit_specifier;
+        };
+
+        struct sRGB{
+            RenderingIntent rendering_intent;
+        };
+
+        struct tIME{
+            uint16 year;
+            uint8 month;//1-12
+            uint8 day;//1-31
+            uint8 hour;//0-23
+            uint8 minute;//0-59
+            uint8 second;//0-60 (60 for leap second)
         };
 
 #pragma pack(pop) // Back to default packing
@@ -136,7 +217,8 @@ namespace Type
             std::vector<RGB>entries;//number of entries <= 2^(bitDepth)
 
             bool number_of_entries_is_correct(uint8 bit_depth){
-                if(entries.size() >= 1 && this->entries.size()<=(1<<bit_depth)){
+                const uint8 max_entries = (bit_depth>=8) ? 256 : (1 << bit_depth);
+                if(entries.size() >= 1 && entries.size() <= max_entries ){
                     return true;
                 }
                 return false;
@@ -144,12 +226,87 @@ namespace Type
             //IF colortype==IndexedColor PLTE chunk is mandatory
         };
 
+        struct bKGD{//Layout depends on IHDR color_type
+            uint8 palette_index = 0;//ColorType 3
+            uint16 greyscale = 0;//ColorType 0, 4 
+            uint16 red = 0;//ColorType 2, 6
+            uint16 green = 0;
+            uint16 blue = 0;
+        };
+
+        struct eXIf{//Raw EXIF (TIFF) payload
+            uint64 data_offset = 0;
+            uint32 data_size = 0;
+        };
+
+        struct fdAT{//APNG frame data: 4-byte sequence_number + compressed frame data
+            uint32 sequence_number = 0;
+            uint64 data_offset = 0;
+            uint32 data_size = 0;
+        };
+
+        struct hIST{//One uint16 frequency per PLTE entry
+            std::vector<uint16> frequencies;
+        };
+
         struct iCCP{
-            std::string name;
+            std::string name;//1-79 bytes
             //null Separator
-            uint8 compression_method;
-            uint64 profile_offset;
-            uint64 profile_size;
+            uint8 compression_method = 0;//0 = zlib deflate
+            uint64 profile_offset = 0;
+            uint32 profile_size = 0;
+        };
+
+        struct iTXt{//International UTF-8 textual data
+            std::string keyword;//1-79 bytes
+            uint8 compression_flag = 0;//0 = uncompressed, 1 = compressed
+            uint8 compression_method = 0;//0 = zlib deflate
+            std::string language_tag;
+            std::string translated_keyword;
+            uint64 text_offset = 0;
+            uint32 text_size = 0;
+        };
+
+        struct sBIT{//Significant bits; layout depends on IHDR color_type (1-4 bytes)
+            uint8 greyscale = 0;//ColorType 0, 4
+            uint8 red = 0;//ColorType 2, 3, 6
+            uint8 green = 0;
+            uint8 blue = 0;
+            uint8 alpha = 0;//ColorType 4, 6
+        };
+
+        struct sPLTEntry{
+            uint16 red = 0;//8-bit or 16-bit depending on sPLT::sample_depth
+            uint16 green = 0;
+            uint16 blue = 0;
+            uint16 alpha = 0;
+            uint16 frequency = 0;
+        };
+
+        struct sPLT{//Suggested palette
+            std::string palette_name;//1-79 bytes
+            uint8 sample_depth = 0;//8 or 16
+            std::vector<sPLTEntry> entries;
+        };
+
+        struct tEXt{//Uncompressed Latin-1 textual data
+            std::string keyword;//1-79 bytes
+            std::string text;
+        };
+
+        struct tRNS{//Transparency; forbidden for ColorType 4 and 6
+            uint16 greyscale = 0;//ColorType 0 (2 bytes)
+            uint16 red = 0;//ColorType 2 (6 bytes total)
+            uint16 green = 0;
+            uint16 blue = 0;
+            std::vector<uint8> palette_alphas;//ColorType 3 (1 byte per entry, <= PLTE entries)
+        };
+
+        struct zTXt{//Compressed Latin-1 textual data
+            std::string keyword;//1-79 bytes
+            uint8 compression_method = 0;//0 = zlib deflate
+            uint64 text_offset = 0;
+            uint32 text_size = 0;
         };
 
 		// class JPGFile : public TypeInterface, public View::ImageViewer::LoadImageInterface
@@ -223,6 +380,6 @@ namespace Type
         //         }
         //     };
         // }; // namespace Panels
-	}      // namespace JPG
+	}      // namespace PNG
 } // namespace Type
 } // namespace GView
