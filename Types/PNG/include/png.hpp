@@ -1,6 +1,7 @@
 #pragma once 
 
 #include "GView.hpp"
+#include <optional>
 
 namespace GView
 {
@@ -216,8 +217,8 @@ namespace Type
         struct PLTE{//Does NOT appear for colorType 0 and 4 (Greyscale + GreyscaleWithAlpha)
             std::vector<RGB>entries;//number of entries <= 2^(bitDepth)
 
-            bool number_of_entries_is_correct(uint8 bit_depth){
-                const uint8 max_entries = (bit_depth>=8) ? 256 : (1 << bit_depth);
+            bool number_of_entries_is_correct(uint8 bit_depth) const{
+                const uint32 max_entries = (bit_depth>=8) ? 256u : (1u << bit_depth);
                 if(entries.size() >= 1 && entries.size() <= max_entries ){
                     return true;
                 }
@@ -309,77 +310,111 @@ namespace Type
             uint32 text_size = 0;
         };
 
-		// class JPGFile : public TypeInterface, public View::ImageViewer::LoadImageInterface
-		// {
-        //   public:
-        //     Header header{};
-        //     App0MarkerSegment app0MarkerSegment{};
-        //     SOF0MarkerSegment sof0MarkerSegment{};
+		class PNGFile : public TypeInterface, public View::ImageViewer::LoadImageInterface
+		{
+          public:
+            std::vector<ChunkInfo> chunks;
+            //Critical Chunks
+            std::optional<IHDR> ihdr;
+            std::optional<PLTE> plte;
+            std::vector<size_t> idatIndices;
+            uint64 idatTotalSize = 0;
+            bool has_iend = false;
+            //Ancillary Chunks (Unique)
+            std::optional<acTL> actl;
+            std::optional<bKGD> bkgd;
+            std::optional<cHRM> chrm;
+            std::optional<cICP> cicp;
+            std::optional<cLLI> clli;
+            std::optional<eXIf> exif;
+            std::optional<gAMA> gama;
+            std::optional<hIST> hist;
+            std::optional<iCCP> iccp;
+            std::optional<mDCV> mdcv;
+            std::optional<pHYs> phys;
+            std::optional<sBIT> sbit;
+            std::optional<sRGB> srgb;
+            std::optional<tIME> time;
+            std::optional<tRNS> trns;
+            //Ancillary Chunks (Vectors)
+            std::vector<fcTL> fctlChunks;
+            std::vector<fdAT> fdatChunks;
+            std::vector<iTXt> itxtChunks;
+            std::vector<sPLT> spltChunks;
+            std::vector<tEXt> textChunks;
+            std::vector<zTXt> ztxtChunks;
 
-		// 	Reference<GView::Utils::SelectionZoneInterface> selectionZoneInterface;
+            //Trailing data (overlay) after IEND
+            uint64 trailingDataOffset = 0;
+            uint64 trailingDataSize   = 0;
 
-		//   public:
-        //     JPGFile();
-        //     virtual ~JPGFile()
-        //     {
-        //     }
+            GView::Utils::ErrorList errList;
 
-		// 	bool Update();
 
-		// 	std::string_view GetTypeName() override
-		// 	{
-        //         return "JPG";
-		// 	}
-		// 	void RunCommand(std::string_view) override
-		// 	{
-		// 	}
+			Reference<GView::Utils::SelectionZoneInterface> selectionZoneInterface;
 
-		// 	bool LoadImageToObject(Image& img, uint32 index) override;
+		  public:
+            PNGFile();
+            virtual ~PNGFile()
+            {
+            }
 
-		// 	uint32 GetSelectionZonesCount() override
-		// 	{
-        //         CHECK(selectionZoneInterface.IsValid(), 0, "");
-        //         return selectionZoneInterface->GetSelectionZonesCount();
-		// 	}
+			bool Update();
 
-		// 	TypeInterface::SelectionZone GetSelectionZone(uint32 index) override
-		// 	{
-        //         static auto d = TypeInterface::SelectionZone{ 0, 0 };
-        //         CHECK(selectionZoneInterface.IsValid(), d, "");
-        //         CHECK(index < selectionZoneInterface->GetSelectionZonesCount(), d, "");
+			std::string_view GetTypeName() override
+			{
+                return "PNG";
+			}
+			void RunCommand(std::string_view) override
+			{
+			}
 
-		// 		return selectionZoneInterface->GetSelectionZone(index);
-		// 	}
+			bool LoadImageToObject(Image& img, uint32 index) override;
 
-        //     bool UpdateKeys(KeyboardControlsInterface* interface) override
-        //     {
-        //         return true;
-        //     }
+			uint32 GetSelectionZonesCount() override
+			{
+                CHECK(selectionZoneInterface.IsValid(), 0, "");
+                return selectionZoneInterface->GetSelectionZonesCount();
+			}
 
-        //     GView::Utils::JsonBuilderInterface* GetSmartAssistantContext(const std::string_view& prompt, std::string_view displayPrompt) override;
-        // };
-        // namespace Panels
-        // {
-        //     class Information : public AppCUI::Controls::TabPage
-        //     {
-        //         Reference<GView::Type::JPG::JPGFile> jpg;
-        //         Reference<AppCUI::Controls::ListView> general;
-        //         Reference<AppCUI::Controls::ListView> issues;
+			TypeInterface::SelectionZone GetSelectionZone(uint32 index) override
+			{
+                static auto d = TypeInterface::SelectionZone{ 0, 0 };
+                CHECK(selectionZoneInterface.IsValid(), d, "");
+                CHECK(index < selectionZoneInterface->GetSelectionZonesCount(), d, "");
 
-        //         void UpdateGeneralInformation();
-        //         void UpdateIssues();
-        //         void RecomputePanelsPositions();
+				return selectionZoneInterface->GetSelectionZone(index);
+			}
 
-        //       public:
-        //         Information(Reference<GView::Type::JPG::JPGFile> jpg);
+            bool UpdateKeys(KeyboardControlsInterface* interface) override
+            {
+                return true;
+            }
 
-        //         void Update();
-        //         virtual void OnAfterResize(int newWidth, int newHeight) override
-        //         {
-        //             RecomputePanelsPositions();
-        //         }
-        //     };
-        // }; // namespace Panels
+            GView::Utils::JsonBuilderInterface* GetSmartAssistantContext(const std::string_view& prompt, std::string_view displayPrompt) override;
+        };
+        namespace Panels
+        {
+            class Information : public AppCUI::Controls::TabPage
+            {
+                Reference<GView::Type::PNG::PNGFile> png;
+                Reference<AppCUI::Controls::ListView> general;
+                Reference<AppCUI::Controls::ListView> issues;
+
+                void UpdateGeneralInformation();
+                void UpdateIssues();
+                void RecomputePanelsPositions();
+
+              public:
+                Information(Reference<GView::Type::PNG::PNGFile> png);
+
+                void Update();
+                virtual void OnAfterResize(int newWidth, int newHeight) override
+                {
+                    RecomputePanelsPositions();
+                }
+            };
+        }; // namespace Panels
 	}      // namespace PNG
 } // namespace Type
 } // namespace GView
