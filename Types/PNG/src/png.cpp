@@ -112,6 +112,7 @@ PLUGIN_EXPORT bool Validate(const AppCUI::Utils::BufferView& buf, const std::str
 
         // add panels
         win->AddPanel(Pointer<TabPage>(new PNG::Panels::Information(png)), true);
+        win->AddPanel(Pointer<TabPage>(new PNG::Panels::Chunks(png, win)), true);
 
         return true;
     }

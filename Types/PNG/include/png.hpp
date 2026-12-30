@@ -319,6 +319,8 @@ namespace Type
             uint32 text_size = 0;
         };
 
+        inline GView::StandardPanelKeys PANEL_KEYS;
+
 		class PNGFile : public TypeInterface, public View::ImageViewer::LoadImageInterface
 		{
           public:
@@ -396,6 +398,7 @@ namespace Type
 
             bool UpdateKeys(KeyboardControlsInterface* interface) override
             {
+                PANEL_KEYS.Register(interface, true, true);
                 return true;
             }
 
@@ -421,6 +424,23 @@ namespace Type
                 {
                     RecomputePanelsPositions();
                 }
+            };
+            class Chunks : public AppCUI::Controls::TabPage
+            {
+                Reference<GView::Type::PNG::PNGFile> png;
+                Reference<GView::View::WindowInterface> win;
+                Reference<AppCUI::Controls::ListView> list;
+                uint32 base;
+
+                std::string_view ValueToString(uint64 value, NumericFormatter& n);
+                void GoToSelectedChunk();
+                void SelectSelectedChunk();
+
+              public:
+                Chunks(Reference<GView::Type::PNG::PNGFile> png, Reference<GView::View::WindowInterface> win);
+                bool OnUpdateCommandBar(AppCUI::Application::CommandBar& commandBar) override;
+                bool OnEvent(Reference<Control> ctrl, Event evnt, int controlID) override;
+                void Update();
             };
         }; // namespace Panels
 	}      // namespace PNG
