@@ -2,6 +2,52 @@
 
 using namespace GView::Type::PNG;
 
+namespace
+{
+// Reads a null-terminated string starting at pos without crossing end and advances pos past the null terminator on success.
+bool ReadNullTerminatedString(GView::Utils::DataCache& data, uint64& pos, uint64 end, std::string& out, uint32 maxLen = 0)
+{
+    out.clear();
+    const uint64 maxScan = (maxLen > 0 && pos + static_cast<uint64>(maxLen) + 1 < end) ? (pos + static_cast<uint64>(maxLen) + 1) : end;
+    while (pos < maxScan) {
+        const uint32 toRead = static_cast<uint32>(std::min<uint64>(256, maxScan - pos));
+        auto bv             = data.Get(pos, toRead, true);
+        if (!bv.IsValid()) {
+            return false;
+        }
+        const auto* ptr = bv.GetData();
+        for (uint32 i = 0; i < toRead; i++) {
+            if (ptr[i] == 0) {
+                out.append(reinterpret_cast<const char*>(ptr), i);
+                pos += i + 1;
+                return true;
+            }
+        }
+        out.append(reinterpret_cast<const char*>(ptr), toRead);
+        pos += toRead;
+    }
+    return false;
+}
+
+bool ReadBytesToString(GView::Utils::DataCache& data, uint64 pos, uint32 len, std::string& out)
+{
+    out.clear();
+    out.reserve(len);
+    uint32 remaining = len;
+    while (remaining > 0) {
+        const uint32 toRead = std::min<uint32>(4096, remaining);
+        auto bv             = data.Get(pos, toRead, true);
+        if (!bv.IsValid()) {
+            return false;
+        }
+        out.append(reinterpret_cast<const char*>(bv.GetData()), toRead);
+        pos += toRead;
+        remaining -= toRead;
+    }
+    return true;
+}
+} // namespace
+
 PNGFile::PNGFile()
 {
 }
@@ -454,7 +500,460 @@ bool PNGFile::Update()
             time.emplace(chunk);
             break;
         }
-        // TODO: Add The rest Ancillary Chunks
+        // (ColorType-dependent & simple variable)
+        case bKGD_Type: {
+            if (bkgd.has_value()) {
+                errList.AddError("Duplicate bKGD chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (!ihdr.has_value()) {
+                errList.AddError("bKGD chunk at offset 0x%llX appeared before IHDR", chunk_offset);
+                break;
+            }
+            if (!idatIndices.empty()) {
+                errList.AddError("bKGD chunk at offset 0x%llX must appear before IDAT", chunk_offset);
+            }
+
+            bKGD chunk{};
+            const uint64 data_offset = chunk_offset + 8;
+            bool valid               = true;
+            switch (ihdr->color_type) {
+            case ColorType::IndexedColor:
+                if (length != 1) {
+                    errList.AddError("Invalid bKGD chunk length for IndexedColor: %u (expected 1)", length);
+                    valid = false;
+                    break;
+                }
+                CHECK(data.Copy<uint8>(data_offset, chunk.palette_index), false, "");
+                if (!plte.has_value()) {
+                    errList.AddError("bKGD chunk for IndexedColor must appear after PLTE");
+                } else if (chunk.palette_index >= plte->entries.size()) {
+                    errList.AddError(
+                          "bKGD palette index (%u) exceeds PLTE entries count (%zu)",
+                          chunk.palette_index,
+                          plte->entries.size());
+                }
+                break;
+            case ColorType::GreyScale:
+            case ColorType::GreyscaleWithAlpha:
+                if (length != 2) {
+                    errList.AddError("Invalid bKGD chunk length for Greyscale: %u (expected 2)", length);
+                    valid = false;
+                    break;
+                }
+                CHECK(data.Copy<uint16>(data_offset, chunk.greyscale), false, "");
+                chunk.greyscale = Endian::BigToNative(chunk.greyscale);
+                break;
+            case ColorType::TrueColor:
+            case ColorType::TrueColorWithAlpha:
+                if (length != 6) {
+                    errList.AddError("Invalid bKGD chunk length for TrueColor: %u (expected 6)", length);
+                    valid = false;
+                    break;
+                }
+                CHECK(data.Copy<uint16>(data_offset, chunk.red), false, "");
+                CHECK(data.Copy<uint16>(data_offset + 2, chunk.green), false, "");
+                CHECK(data.Copy<uint16>(data_offset + 4, chunk.blue), false, "");
+                chunk.red   = Endian::BigToNative(chunk.red);
+                chunk.green = Endian::BigToNative(chunk.green);
+                chunk.blue  = Endian::BigToNative(chunk.blue);
+                break;
+            default:
+                errList.AddError("Cannot parse bKGD chunk for unknown color type (%u)", static_cast<uint8>(ihdr->color_type));
+                valid = false;
+                break;
+            }
+
+            if (valid) {
+                bkgd.emplace(chunk);
+            }
+            break;
+        }
+        case eXIf_Type: {
+            if (exif.has_value()) {
+                errList.AddError("Duplicate eXIf chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (length < 8) {
+                errList.AddWarning("eXIf chunk at offset 0x%llX is shorter than a TIFF header (%u bytes)", chunk_offset, length);
+            } else {
+                uint8 tiffHeader[4]{};
+                CHECK(data.Copy<uint8[4]>(chunk_offset + 8, tiffHeader), false, "");
+                const bool isLittleEndianTiff = (tiffHeader[0] == 'I' && tiffHeader[1] == 'I' && tiffHeader[2] == 0x2A && tiffHeader[3] == 0x00);
+                const bool isBigEndianTiff    = (tiffHeader[0] == 'M' && tiffHeader[1] == 'M' && tiffHeader[2] == 0x00 && tiffHeader[3] == 0x2A);
+                if (!isLittleEndianTiff && !isBigEndianTiff) {
+                    errList.AddWarning("eXIf chunk at offset 0x%llX does not start with a valid TIFF header", chunk_offset);
+                }
+            }
+            exif.emplace(eXIf{ chunk_offset + 8, length });
+            break;
+        }
+        case fdAT_Type: {
+            if (length < 4) {
+                errList.AddError("Invalid fdAT chunk length at offset 0x%llX: %u (expected >= 4)", chunk_offset, length);
+                break;
+            }
+            uint32 seq = 0;
+            CHECK(data.Copy<uint32>(chunk_offset + 8, seq), false, "");
+            seq = Endian::BigToNative(seq);
+            fdatChunks.push_back(fdAT{ seq, chunk_offset + 12, length - 4 });
+            break;
+        }
+        case hIST_Type: {
+            if (hist.has_value()) {
+                errList.AddError("Duplicate hIST chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (!plte.has_value()) {
+                errList.AddError("hIST chunk at offset 0x%llX must appear after PLTE", chunk_offset);
+                break;
+            }
+            if (!idatIndices.empty()) {
+                errList.AddError("hIST chunk at offset 0x%llX must appear before IDAT", chunk_offset);
+            }
+            const size_t expectedLength = plte->entries.size() * sizeof(uint16);
+            if (length != expectedLength) {
+                errList.AddError("Invalid hIST chunk length: %u (expected %zu for %zu PLTE entries)", length, expectedLength, plte->entries.size());
+                break;
+            }
+
+            hIST chunk{};
+            chunk.frequencies.reserve(plte->entries.size());
+            const uint64 data_offset = chunk_offset + 8;
+            for (size_t i = 0; i < plte->entries.size(); i++) {
+                uint16 freq = 0;
+                CHECK(data.Copy<uint16>(data_offset + i * sizeof(uint16), freq), false, "");
+                chunk.frequencies.push_back(Endian::BigToNative(freq));
+            }
+            hist.emplace(std::move(chunk));
+            break;
+        }
+        case sBIT_Type: {
+            if (sbit.has_value()) {
+                errList.AddError("Duplicate sBIT chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (!ihdr.has_value()) {
+                errList.AddError("sBIT chunk at offset 0x%llX appeared before IHDR", chunk_offset);
+                break;
+            }
+            if (plte.has_value() || !idatIndices.empty()) {
+                errList.AddError("sBIT chunk at offset 0x%llX must appear before PLTE and IDAT", chunk_offset);
+            }
+
+            sBIT chunk{};
+            const uint64 data_offset = chunk_offset + 8;
+            const uint8 maxBits      = (ihdr->color_type == ColorType::IndexedColor) ? 8 : static_cast<uint8>(ihdr->bit_depth);
+            auto checkBits           = [&](uint8 bits, const char* channel) {
+                if (bits == 0 || bits > maxBits) {
+                    errList.AddWarning("Invalid sBIT %s value: %u (expected 1..%u)", channel, bits, maxBits);
+                }
+            };
+
+            bool valid = true;
+            switch (ihdr->color_type) {
+            case ColorType::GreyScale:
+                if (length != 1) {
+                    errList.AddError("Invalid sBIT chunk length for Greyscale: %u (expected 1)", length);
+                    valid = false;
+                    break;
+                }
+                CHECK(data.Copy<uint8>(data_offset, chunk.greyscale), false, "");
+                checkBits(chunk.greyscale, "greyscale");
+                break;
+            case ColorType::TrueColor:
+            case ColorType::IndexedColor:
+                if (length != 3) {
+                    errList.AddError("Invalid sBIT chunk length: %u (expected 3)", length);
+                    valid = false;
+                    break;
+                }
+                CHECK(data.Copy<uint8>(data_offset, chunk.red), false, "");
+                CHECK(data.Copy<uint8>(data_offset + 1, chunk.green), false, "");
+                CHECK(data.Copy<uint8>(data_offset + 2, chunk.blue), false, "");
+                checkBits(chunk.red, "red");
+                checkBits(chunk.green, "green");
+                checkBits(chunk.blue, "blue");
+                break;
+            case ColorType::GreyscaleWithAlpha:
+                if (length != 2) {
+                    errList.AddError("Invalid sBIT chunk length for GreyscaleWithAlpha: %u (expected 2)", length);
+                    valid = false;
+                    break;
+                }
+                CHECK(data.Copy<uint8>(data_offset, chunk.greyscale), false, "");
+                CHECK(data.Copy<uint8>(data_offset + 1, chunk.alpha), false, "");
+                checkBits(chunk.greyscale, "greyscale");
+                checkBits(chunk.alpha, "alpha");
+                break;
+            case ColorType::TrueColorWithAlpha:
+                if (length != 4) {
+                    errList.AddError("Invalid sBIT chunk length for TrueColorWithAlpha: %u (expected 4)", length);
+                    valid = false;
+                    break;
+                }
+                CHECK(data.Copy<uint8>(data_offset, chunk.red), false, "");
+                CHECK(data.Copy<uint8>(data_offset + 1, chunk.green), false, "");
+                CHECK(data.Copy<uint8>(data_offset + 2, chunk.blue), false, "");
+                CHECK(data.Copy<uint8>(data_offset + 3, chunk.alpha), false, "");
+                checkBits(chunk.red, "red");
+                checkBits(chunk.green, "green");
+                checkBits(chunk.blue, "blue");
+                checkBits(chunk.alpha, "alpha");
+                break;
+            default:
+                errList.AddError("Cannot parse sBIT chunk for unknown color type (%u)", static_cast<uint8>(ihdr->color_type));
+                valid = false;
+                break;
+            }
+
+            if (valid) {
+                sbit.emplace(chunk);
+            }
+            break;
+        }
+        case tRNS_Type: {
+            if (trns.has_value()) {
+                errList.AddError("Duplicate tRNS chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (!ihdr.has_value()) {
+                errList.AddError("tRNS chunk at offset 0x%llX appeared before IHDR", chunk_offset);
+                break;
+            }
+            if (!idatIndices.empty()) {
+                errList.AddError("tRNS chunk at offset 0x%llX must appear before IDAT", chunk_offset);
+            }
+
+            tRNS chunk{};
+            const uint64 data_offset = chunk_offset + 8;
+            bool valid               = true;
+            switch (ihdr->color_type) {
+            case ColorType::GreyScale:
+                if (length != 2) {
+                    errList.AddError("Invalid tRNS chunk length for Greyscale: %u (expected 2)", length);
+                    valid = false;
+                    break;
+                }
+                CHECK(data.Copy<uint16>(data_offset, chunk.greyscale), false, "");
+                chunk.greyscale = Endian::BigToNative(chunk.greyscale);
+                break;
+            case ColorType::TrueColor:
+                if (length != 6) {
+                    errList.AddError("Invalid tRNS chunk length for TrueColor: %u (expected 6)", length);
+                    valid = false;
+                    break;
+                }
+                CHECK(data.Copy<uint16>(data_offset, chunk.red), false, "");
+                CHECK(data.Copy<uint16>(data_offset + 2, chunk.green), false, "");
+                CHECK(data.Copy<uint16>(data_offset + 4, chunk.blue), false, "");
+                chunk.red   = Endian::BigToNative(chunk.red);
+                chunk.green = Endian::BigToNative(chunk.green);
+                chunk.blue  = Endian::BigToNative(chunk.blue);
+                break;
+            case ColorType::IndexedColor:
+                if (!plte.has_value()) {
+                    errList.AddError("tRNS chunk for IndexedColor must appear after PLTE");
+                    valid = false;
+                    break;
+                }
+                if (length == 0 || length > plte->entries.size()) {
+                    errList.AddError(
+                          "Invalid tRNS chunk length for IndexedColor: %u (expected 1..%zu)",
+                          length,
+                          plte->entries.size());
+                    valid = false;
+                    break;
+                }
+                chunk.palette_alphas.resize(length);
+                for (uint32 i = 0; i < length; i++) {
+                    CHECK(data.Copy<uint8>(data_offset + i, chunk.palette_alphas[i]), false, "");
+                }
+                break;
+            case ColorType::GreyscaleWithAlpha:
+            case ColorType::TrueColorWithAlpha:
+                errList.AddError("tRNS chunk is forbidden for color types with an alpha channel");
+                valid = false;
+                break;
+            default:
+                errList.AddError("Cannot parse tRNS chunk for unknown color type (%u)", static_cast<uint8>(ihdr->color_type));
+                valid = false;
+                break;
+            }
+
+            if (valid) {
+                trns.emplace(std::move(chunk));
+            }
+            break;
+        }
+        // Null-terminated string & metadata chunks
+        case iCCP_Type: {
+            if (iccp.has_value()) {
+                errList.AddError("Duplicate iCCP chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (plte.has_value() || !idatIndices.empty()) {
+                errList.AddError("iCCP chunk at offset 0x%llX must appear before PLTE and IDAT", chunk_offset);
+            }
+            if (srgb.has_value()) {
+                errList.AddWarning("Both iCCP and sRGB chunks are present");
+            }
+
+            uint64 pos       = chunk_offset + 8;
+            const uint64 end = pos + length;
+            iCCP chunk{};
+            if (!ReadNullTerminatedString(data, pos, end, chunk.name, 79) || chunk.name.empty()) {
+                errList.AddError("Invalid iCCP profile name at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (pos >= end) {
+                errList.AddError("Truncated iCCP chunk at offset 0x%llX (missing compression method)", chunk_offset);
+                break;
+            }
+            CHECK(data.Copy<uint8>(pos, chunk.compression_method), false, "");
+            pos++;
+            if (chunk.compression_method != 0) {
+                errList.AddWarning("Unknown iCCP compression method: %u", chunk.compression_method);
+            }
+            chunk.profile_offset = pos;
+            chunk.profile_size   = static_cast<uint32>(end - pos);
+            iccp.emplace(std::move(chunk));
+            break;
+        }
+        case iTXt_Type: {
+            uint64 pos       = chunk_offset + 8;
+            const uint64 end = pos + length;
+            iTXt chunk{};
+            if (!ReadNullTerminatedString(data, pos, end, chunk.keyword, 79) || chunk.keyword.empty()) {
+                errList.AddError("Invalid iTXt keyword at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (pos + 2 > end) {
+                errList.AddError("Truncated iTXt chunk at offset 0x%llX (missing compression fields)", chunk_offset);
+                break;
+            }
+            CHECK(data.Copy<uint8>(pos, chunk.compression_flag), false, "");
+            CHECK(data.Copy<uint8>(pos + 1, chunk.compression_method), false, "");
+            pos += 2;
+            if (chunk.compression_flag > 1) {
+                errList.AddWarning("Invalid iTXt compression flag (%u) at offset 0x%llX", chunk.compression_flag, chunk_offset);
+            }
+            if (chunk.compression_flag == 1 && chunk.compression_method != 0) {
+                errList.AddWarning("Unknown iTXt compression method (%u) at offset 0x%llX", chunk.compression_method, chunk_offset);
+            }
+            if (!ReadNullTerminatedString(data, pos, end, chunk.language_tag)) {
+                errList.AddError("Truncated iTXt chunk at offset 0x%llX (missing language tag terminator)", chunk_offset);
+                break;
+            }
+            if (!ReadNullTerminatedString(data, pos, end, chunk.translated_keyword)) {
+                errList.AddError("Truncated iTXt chunk at offset 0x%llX (missing translated keyword terminator)", chunk_offset);
+                break;
+            }
+            chunk.text_offset = pos;
+            chunk.text_size   = static_cast<uint32>(end - pos);
+            itxtChunks.push_back(std::move(chunk));
+            break;
+        }
+        case sPLT_Type: {
+            if (!idatIndices.empty()) {
+                errList.AddError("sPLT chunk at offset 0x%llX must appear before IDAT", chunk_offset);
+            }
+            uint64 pos       = chunk_offset + 8;
+            const uint64 end = pos + length;
+            sPLT chunk{};
+            if (!ReadNullTerminatedString(data, pos, end, chunk.palette_name, 79) || chunk.palette_name.empty()) {
+                errList.AddError("Invalid sPLT palette name at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (pos >= end) {
+                errList.AddError("Truncated sPLT chunk at offset 0x%llX (missing sample depth)", chunk_offset);
+                break;
+            }
+            CHECK(data.Copy<uint8>(pos, chunk.sample_depth), false, "");
+            pos++;
+
+            const uint64 rem = end - pos;
+            if (chunk.sample_depth == 8) {
+                if ((rem % 6) != 0) {
+                    errList.AddError("Invalid sPLT (8-bit) payload size at offset 0x%llX: %llu bytes", chunk_offset, rem);
+                    break;
+                }
+                const size_t count = static_cast<size_t>(rem / 6);
+                chunk.entries.reserve(count);
+                for (size_t i = 0; i < count; i++) {
+                    uint8 rgba[4]{};
+                    uint16 freq = 0;
+                    CHECK(data.Copy<uint8[4]>(pos, rgba), false, "");
+                    CHECK(data.Copy<uint16>(pos + 4, freq), false, "");
+                    pos += 6;
+                    chunk.entries.push_back(sPLTEntry{ rgba[0], rgba[1], rgba[2], rgba[3], Endian::BigToNative(freq) });
+                }
+            } else if (chunk.sample_depth == 16) {
+                if ((rem % 10) != 0) {
+                    errList.AddError("Invalid sPLT (16-bit) payload size at offset 0x%llX: %llu bytes", chunk_offset, rem);
+                    break;
+                }
+                const size_t count = static_cast<size_t>(rem / 10);
+                chunk.entries.reserve(count);
+                for (size_t i = 0; i < count; i++) {
+                    uint16 vals[5]{};
+                    CHECK(data.Copy<uint16[5]>(pos, vals), false, "");
+                    pos += 10;
+                    chunk.entries.push_back(sPLTEntry{
+                          Endian::BigToNative(vals[0]),
+                          Endian::BigToNative(vals[1]),
+                          Endian::BigToNative(vals[2]),
+                          Endian::BigToNative(vals[3]),
+                          Endian::BigToNative(vals[4]),
+                    });
+                }
+            } else {
+                errList.AddError("Invalid sPLT sample depth (%u) at offset 0x%llX (expected 8 or 16)", chunk.sample_depth, chunk_offset);
+                break;
+            }
+            spltChunks.push_back(std::move(chunk));
+            break;
+        }
+        case tEXt_Type: {
+            uint64 pos       = chunk_offset + 8;
+            const uint64 end = pos + length;
+            tEXt chunk{};
+            if (!ReadNullTerminatedString(data, pos, end, chunk.keyword, 79) || chunk.keyword.empty()) {
+                errList.AddError("Invalid tEXt keyword at offset 0x%llX", chunk_offset);
+                break;
+            }
+            constexpr uint32 MAX_TEXT_INLINE = 1024 * 1024; // cap inline copy at 1 MiB
+            const uint32 rem                 = static_cast<uint32>(end - pos);
+            const uint32 toCopy              = std::min<uint32>(rem, MAX_TEXT_INLINE);
+            if (rem > MAX_TEXT_INLINE) {
+                errList.AddWarning("tEXt chunk '%s' truncated in memory to %u bytes (actual: %u bytes)", chunk.keyword.c_str(), MAX_TEXT_INLINE, rem);
+            }
+            CHECK(ReadBytesToString(data, pos, toCopy, chunk.text), false, "");
+            textChunks.push_back(std::move(chunk));
+            break;
+        }
+        case zTXt_Type: {
+            uint64 pos       = chunk_offset + 8;
+            const uint64 end = pos + length;
+            zTXt chunk{};
+            if (!ReadNullTerminatedString(data, pos, end, chunk.keyword, 79) || chunk.keyword.empty()) {
+                errList.AddError("Invalid zTXt keyword at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (pos >= end) {
+                errList.AddError("Truncated zTXt chunk at offset 0x%llX (missing compression method)", chunk_offset);
+                break;
+            }
+            CHECK(data.Copy<uint8>(pos, chunk.compression_method), false, "");
+            pos++;
+            if (chunk.compression_method != 0) {
+                errList.AddWarning("Unknown zTXt compression method (%u) at offset 0x%llX", chunk.compression_method, chunk_offset);
+            }
+            chunk.text_offset = pos;
+            chunk.text_size   = static_cast<uint32>(end - pos);
+            ztxtChunks.push_back(std::move(chunk));
+            break;
+        }
         }
 
         if (has_iend) {
