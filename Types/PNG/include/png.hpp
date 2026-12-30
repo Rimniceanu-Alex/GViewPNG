@@ -348,6 +348,8 @@ namespace Type
             uint64 trailingDataOffset = 0;
             uint64 trailingDataSize   = 0;
 
+            GView::Utils::ErrorList errList;
+
 			Reference<GView::Utils::SelectionZoneInterface> selectionZoneInterface;
 
 		  public:
