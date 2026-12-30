@@ -192,7 +192,269 @@ bool PNGFile::Update()
             }
             break;
         }
-        //TO DO: Add The Ancillary Chunks as well
+        // Ancillary Chunks 
+        // Fixed-size ones
+        case acTL_Type: {
+            if (actl.has_value()) {
+                errList.AddError("Duplicate acTL chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (!idatIndices.empty()) {
+                errList.AddError("acTL chunk at offset 0x%llX must appear before IDAT", chunk_offset);
+            }
+            if (length != sizeof(acTL)) {
+                errList.AddError("Invalid acTL chunk length: %u (expected %zu)", length, sizeof(acTL));
+                break;
+            }
+
+            acTL chunk{};
+            CHECK(data.Copy<acTL>(chunk_offset + 8, chunk), false, "");
+            chunk.num_frames = Endian::BigToNative(chunk.num_frames);
+            chunk.num_plays  = Endian::BigToNative(chunk.num_plays);
+
+            if (chunk.num_frames == 0) {
+                errList.AddError("Invalid acTL num_frames: 0 (must be >= 1)");
+            }
+            actl.emplace(chunk);
+            break;
+        }
+        case cHRM_Type: {
+            if (chrm.has_value()) {
+                errList.AddError("Duplicate cHRM chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (plte.has_value() || !idatIndices.empty()) {
+                errList.AddError("cHRM chunk at offset 0x%llX must appear before PLTE and IDAT", chunk_offset);
+            }
+            if (length != sizeof(cHRM)) {
+                errList.AddError("Invalid cHRM chunk length: %u (expected %zu)", length, sizeof(cHRM));
+                break;
+            }
+
+            cHRM chunk{};
+            CHECK(data.Copy<cHRM>(chunk_offset + 8, chunk), false, "");
+            chunk.white_point_x = Endian::BigToNative(chunk.white_point_x);
+            chunk.white_point_y = Endian::BigToNative(chunk.white_point_y);
+            chunk.red_x         = Endian::BigToNative(chunk.red_x);
+            chunk.red_y         = Endian::BigToNative(chunk.red_y);
+            chunk.green_x       = Endian::BigToNative(chunk.green_x);
+            chunk.green_y       = Endian::BigToNative(chunk.green_y);
+            chunk.blue_x        = Endian::BigToNative(chunk.blue_x);
+            chunk.blue_y        = Endian::BigToNative(chunk.blue_y);
+
+            chrm.emplace(chunk);
+            break;
+        }
+        case cICP_Type: {
+            if (cicp.has_value()) {
+                errList.AddError("Duplicate cICP chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (plte.has_value() || !idatIndices.empty()) {
+                errList.AddError("cICP chunk at offset 0x%llX must appear before PLTE and IDAT", chunk_offset);
+            }
+            if (length != sizeof(cICP)) {
+                errList.AddError("Invalid cICP chunk length: %u (expected %zu)", length, sizeof(cICP));
+                break;
+            }
+
+            cICP chunk{};
+            CHECK(data.Copy<cICP>(chunk_offset + 8, chunk), false, "");
+            if (chunk.matrix_coefficients != 0) {
+                errList.AddWarning("Unexpected cICP matrix_coefficients: %u (PNG-3 expects 0 for RGB)", chunk.matrix_coefficients);
+            }
+            if (chunk.video_full_range_flag > 1) {
+                errList.AddWarning("Invalid cICP video_full_range_flag: %u (expected 0 or 1)", chunk.video_full_range_flag);
+            }
+            cicp.emplace(chunk);
+            break;
+        }
+        case cLLI_Type: {
+            if (clli.has_value()) {
+                errList.AddError("Duplicate cLLI chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (plte.has_value() || !idatIndices.empty()) {
+                errList.AddError("cLLI chunk at offset 0x%llX must appear before PLTE and IDAT", chunk_offset);
+            }
+            if (length != sizeof(cLLI)) {
+                errList.AddError("Invalid cLLI chunk length: %u (expected %zu)", length, sizeof(cLLI));
+                break;
+            }
+
+            cLLI chunk{};
+            CHECK(data.Copy<cLLI>(chunk_offset + 8, chunk), false, "");
+            chunk.max_cll  = Endian::BigToNative(chunk.max_cll);
+            chunk.max_fall = Endian::BigToNative(chunk.max_fall);
+
+            clli.emplace(chunk);
+            break;
+        }
+        case fcTL_Type: {
+            if (length != sizeof(fcTL)) {
+                errList.AddError("Invalid fcTL chunk length at offset 0x%llX: %u (expected %zu)", chunk_offset, length, sizeof(fcTL));
+                break;
+            }
+
+            fcTL chunk{};
+            CHECK(data.Copy<fcTL>(chunk_offset + 8, chunk), false, "");
+            chunk.sequence_number = Endian::BigToNative(chunk.sequence_number);
+            chunk.width           = Endian::BigToNative(chunk.width);
+            chunk.height          = Endian::BigToNative(chunk.height);
+            chunk.x_offset        = Endian::BigToNative(chunk.x_offset);
+            chunk.y_offset        = Endian::BigToNative(chunk.y_offset);
+            chunk.delay_num       = Endian::BigToNative(chunk.delay_num);
+            chunk.delay_den       = Endian::BigToNative(chunk.delay_den);
+
+            if (chunk.width == 0 || chunk.height == 0) {
+                errList.AddError("Invalid fcTL dimensions at offset 0x%llX: %u x %u", chunk_offset, chunk.width, chunk.height);
+            }
+            if (ihdr.has_value()) {
+                if (static_cast<uint64>(chunk.x_offset) + chunk.width > ihdr->width ||
+                    static_cast<uint64>(chunk.y_offset) + chunk.height > ihdr->height) {
+                    errList.AddError("fcTL frame region at offset 0x%llX exceeds IHDR canvas bounds", chunk_offset);
+                }
+            }
+            if (static_cast<uint8>(chunk.dispose_op) > 2) {
+                errList.AddWarning("Unknown fcTL dispose_op (%u) at offset 0x%llX", static_cast<uint8>(chunk.dispose_op), chunk_offset);
+            }
+            if (static_cast<uint8>(chunk.blend_op) > 1) {
+                errList.AddWarning("Unknown fcTL blend_op (%u) at offset 0x%llX", static_cast<uint8>(chunk.blend_op), chunk_offset);
+            }
+
+            fctlChunks.push_back(chunk);
+            break;
+        }
+        case gAMA_Type: {
+            if (gama.has_value()) {
+                errList.AddError("Duplicate gAMA chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (plte.has_value() || !idatIndices.empty()) {
+                errList.AddError("gAMA chunk at offset 0x%llX must appear before PLTE and IDAT", chunk_offset);
+            }
+            if (length != sizeof(gAMA)) {
+                errList.AddError("Invalid gAMA chunk length: %u (expected %zu)", length, sizeof(gAMA));
+                break;
+            }
+
+            gAMA chunk{};
+            CHECK(data.Copy<gAMA>(chunk_offset + 8, chunk), false, "");
+            chunk.image_gamma = Endian::BigToNative(chunk.image_gamma);
+            if (chunk.image_gamma == 0) {
+                errList.AddWarning("gAMA chunk has gamma value of 0");
+            }
+            gama.emplace(chunk);
+            break;
+        }
+        case mDCV_Type: {
+            if (mdcv.has_value()) {
+                errList.AddError("Duplicate mDCV chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (plte.has_value() || !idatIndices.empty()) {
+                errList.AddError("mDCV chunk at offset 0x%llX must appear before PLTE and IDAT", chunk_offset);
+            }
+            if (length != sizeof(mDCV)) {
+                errList.AddError("Invalid mDCV chunk length: %u (expected %zu)", length, sizeof(mDCV));
+                break;
+            }
+
+            mDCV chunk{};
+            CHECK(data.Copy<mDCV>(chunk_offset + 8, chunk), false, "");
+            chunk.red_x         = Endian::BigToNative(chunk.red_x);
+            chunk.red_y         = Endian::BigToNative(chunk.red_y);
+            chunk.green_x       = Endian::BigToNative(chunk.green_x);
+            chunk.green_y       = Endian::BigToNative(chunk.green_y);
+            chunk.blue_x        = Endian::BigToNative(chunk.blue_x);
+            chunk.blue_y        = Endian::BigToNative(chunk.blue_y);
+            chunk.white_point_x = Endian::BigToNative(chunk.white_point_x);
+            chunk.white_point_y = Endian::BigToNative(chunk.white_point_y);
+            chunk.max_luminance = Endian::BigToNative(chunk.max_luminance);
+            chunk.min_luminance = Endian::BigToNative(chunk.min_luminance);
+
+            if (chunk.min_luminance > chunk.max_luminance) {
+                errList.AddWarning("mDCV min_luminance (%u) exceeds max_luminance (%u)", chunk.min_luminance, chunk.max_luminance);
+            }
+            mdcv.emplace(chunk);
+            break;
+        }
+        case pHYs_Type: {
+            if (phys.has_value()) {
+                errList.AddError("Duplicate pHYs chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (!idatIndices.empty()) {
+                errList.AddError("pHYs chunk at offset 0x%llX must appear before IDAT", chunk_offset);
+            }
+            if (length != sizeof(pHYs)) {
+                errList.AddError("Invalid pHYs chunk length: %u (expected %zu)", length, sizeof(pHYs));
+                break;
+            }
+
+            pHYs chunk{};
+            CHECK(data.Copy<pHYs>(chunk_offset + 8, chunk), false, "");
+            chunk.pixels_per_unit_x = Endian::BigToNative(chunk.pixels_per_unit_x);
+            chunk.pixels_per_unit_y = Endian::BigToNative(chunk.pixels_per_unit_y);
+            if (static_cast<uint8>(chunk.unit_specifier) > 1) {
+                errList.AddWarning("Unknown pHYs unit specifier: %u", static_cast<uint8>(chunk.unit_specifier));
+            }
+            phys.emplace(chunk);
+            break;
+        }
+        case sRGB_Type: {
+            if (srgb.has_value()) {
+                errList.AddError("Duplicate sRGB chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (plte.has_value() || !idatIndices.empty()) {
+                errList.AddError("sRGB chunk at offset 0x%llX must appear before PLTE and IDAT", chunk_offset);
+            }
+            if (iccp.has_value()) {
+                errList.AddWarning("Both sRGB and iCCP chunks are present");
+            }
+            if (length != sizeof(sRGB)) {
+                errList.AddError("Invalid sRGB chunk length: %u (expected %zu)", length, sizeof(sRGB));
+                break;
+            }
+
+            sRGB chunk{};
+            CHECK(data.Copy<sRGB>(chunk_offset + 8, chunk), false, "");
+            if (static_cast<uint8>(chunk.rendering_intent) > 3) {
+                errList.AddWarning("Unknown sRGB rendering intent: %u", static_cast<uint8>(chunk.rendering_intent));
+            }
+            srgb.emplace(chunk);
+            break;
+        }
+        case tIME_Type: {
+            if (time.has_value()) {
+                errList.AddError("Duplicate tIME chunk at offset 0x%llX", chunk_offset);
+                break;
+            }
+            if (length != sizeof(tIME)) {
+                errList.AddError("Invalid tIME chunk length: %u (expected %zu)", length, sizeof(tIME));
+                break;
+            }
+
+            tIME chunk{};
+            CHECK(data.Copy<tIME>(chunk_offset + 8, chunk), false, "");
+            chunk.year = Endian::BigToNative(chunk.year);
+
+            if (chunk.month < 1 || chunk.month > 12 || chunk.day < 1 || chunk.day > 31 || chunk.hour > 23 || chunk.minute > 59 ||
+                chunk.second > 60) {
+                errList.AddWarning(
+                      "Invalid tIME timestamp: %04u-%02u-%02u %02u:%02u:%02u",
+                      chunk.year,
+                      chunk.month,
+                      chunk.day,
+                      chunk.hour,
+                      chunk.minute,
+                      chunk.second);
+            }
+            time.emplace(chunk);
+            break;
+        }
+        // TODO: Add The rest Ancillary Chunks
         }
 
         if (has_iend) {
