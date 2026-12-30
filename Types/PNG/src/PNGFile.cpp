@@ -192,6 +192,7 @@ bool PNGFile::Update()
             }
             break;
         }
+        //TO DO: Add The Ancillary Chunks as well
         }
 
         if (has_iend) {

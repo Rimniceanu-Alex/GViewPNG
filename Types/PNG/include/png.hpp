@@ -98,6 +98,15 @@ namespace Type
             bool IsPrivate() const{return ((chunk_type>>8) & 0x20)!=0;};
             bool IsReserved() const{return ((chunk_type>>16) & 0x20)!=0;};
             bool IsSafeToCopy() const{return ((chunk_type>>24) & 0x20)!=0;};
+            std::string GetTypeName() const{
+                char name[4] = {
+                    static_cast<char>(chunk_type & 0xFF),
+                    static_cast<char>((chunk_type >> 8) & 0xFF),
+                    static_cast<char>((chunk_type >> 16) & 0xFF),
+                    static_cast<char>((chunk_type >> 24) & 0xFF),
+                };
+                return std::string(name, 4);
+            }
             //TODO bool crc_is_valid() const{return crc == computed_crc;};
         };
 
