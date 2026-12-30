@@ -46,6 +46,42 @@ bool ReadBytesToString(GView::Utils::DataCache& data, uint64 pos, uint32 len, st
     }
     return true;
 }
+
+bool IsAsciiLetter(uint8 ch)
+{
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+}
+
+bool HasValidChunkTypeBytes(uint32 type)
+{
+    return IsAsciiLetter(static_cast<uint8>(type & 0xFF)) && IsAsciiLetter(static_cast<uint8>((type >> 8) & 0xFF)) &&
+           IsAsciiLetter(static_cast<uint8>((type >> 16) & 0xFF)) && IsAsciiLetter(static_cast<uint8>((type >> 24) & 0xFF));
+}
+
+// Computes PNG's standard IEEE 802.3 CRC-32 over [Chunk Type (4B) + Chunk Data (length B)].
+// GView::Hashes::CRC32 with JAMCRC uses init=0xFFFFFFFF, poly=0xEDB88320, final XOR=0xFFFFFFFF.
+uint32 ComputeChunkCRC(GView::Utils::DataCache& data, uint64 typeOffset, uint32 dataLength)
+{
+    GView::Hashes::CRC32 hasher;
+    hasher.Init(GView::Hashes::CRC32Type::JAMCRC);
+
+    uint64 pos       = typeOffset;
+    uint64 remaining = 4ULL + dataLength;
+    while (remaining > 0) {
+        const uint32 toRead = static_cast<uint32>(std::min<uint64>(65536, remaining));
+        auto bv             = data.Get(pos, toRead, true);
+        if (!bv.IsValid()) {
+            break;
+        }
+        hasher.Update(bv);
+        pos += toRead;
+        remaining -= toRead;
+    }
+
+    uint32 computed = 0;
+    hasher.Final(computed);
+    return computed;
+}
 } // namespace
 
 PNGFile::PNGFile()
@@ -124,9 +160,23 @@ bool PNGFile::Update()
         crc = Endian::BigToNative(crc);
         offset += sizeof(crc);
 
-        // TODO:Add CRC Validation
+        const uint32 computed_crc = ComputeChunkCRC(data, chunk_offset + 4, length);
+        const auto& chunkInfo     = chunks.emplace_back(ChunkInfo{ chunk_offset, length, type, crc, computed_crc });
 
-        chunks.emplace_back(ChunkInfo{ chunk_offset, length, type, crc });
+        if (!HasValidChunkTypeBytes(type)) {
+            errList.AddError("Chunk at offset 0x%llX has non-ASCII-letter type bytes (0x%08X)", chunk_offset, Endian::BigToNative(type));
+        } else if (chunkInfo.IsReserved()) {
+            errList.AddWarning("Chunk '%s' at offset 0x%llX has reserved bit set (byte 2 is lowercase)", chunkInfo.GetTypeName().c_str(), chunk_offset);
+        }
+
+        if (!chunkInfo.crc_is_valid()) {
+            errList.AddError(
+                  "CRC mismatch in '%s' chunk at offset 0x%llX (stored: 0x%08X, computed: 0x%08X)",
+                  chunkInfo.GetTypeName().c_str(),
+                  chunk_offset,
+                  crc,
+                  computed_crc);
+        }
 
         switch (type) {
         //Critical Chunks

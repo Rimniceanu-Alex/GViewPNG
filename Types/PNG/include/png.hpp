@@ -91,7 +91,7 @@ namespace Type
             uint32 chunk_type;
             //Here is where the Chunk Data starts
             uint32 crc;
-            // uint32 computed_crc;//TODO:i can compute it to double check, we shall see
+            uint32 computed_crc;
             uint64 GetDataOffset() const{return file_offset+8;};
             uint64 ChunkSize() const{return static_cast<uint64>(length) + 12;};
             bool IsAncillary() const{return (chunk_type & 0x20)!=0;};
@@ -107,7 +107,7 @@ namespace Type
                 };
                 return std::string(name, 4);
             }
-            //TODO bool crc_is_valid() const{return crc == computed_crc;};
+            bool crc_is_valid() const{return crc == computed_crc;};
         };
 
         #pragma pack(push, 1)
