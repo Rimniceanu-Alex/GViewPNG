@@ -83,6 +83,7 @@ bool PNGFile::Update()
         chunks.emplace_back(ChunkInfo{ chunk_offset, length, type, crc });
 
         switch (type) {
+        //Critical Chunks
         case IHDR_Type: {
             if (chunks.size() != 1) {
                 errList.AddError("IHDR must be the first chunk in the PNG datastream (found at offset 0x%llX)", chunk_offset);
@@ -167,6 +168,34 @@ bool PNGFile::Update()
             plte.emplace(std::move(chunk));
             break;
         }
+        case IDAT_Type: {
+            const size_t index = chunks.size() - 1;
+            if (!idatIndices.empty() && idatIndices.back() + 1 != index) {
+                errList.AddError("Non-consecutive IDAT chunk at offset 0x%llX", chunk_offset);
+            }
+            idatIndices.push_back(index);
+            idatTotalSize += length;
+            break;
+        }
+        case IEND_Type: {
+            if (length != 0) {
+                errList.AddError("Invalid IEND chunk length: %u (expected 0)", length);
+            }
+            has_iend = true;
+            if (offset < dataSize) {
+                trailingDataOffset = offset;
+                trailingDataSize   = dataSize - offset;
+                errList.AddWarning(
+                      "Trailing data detected after IEND: %llu bytes at offset 0x%llX",
+                      trailingDataSize,
+                      trailingDataOffset);
+            }
+            break;
+        }
+        }
+
+        if (has_iend) {
+            break;
         }
     }
 
@@ -175,6 +204,15 @@ bool PNGFile::Update()
     }
     if (!ihdr.has_value()) {
         errList.AddError("Missing mandatory IHDR chunk");
+    }
+    if (idatIndices.empty()) {
+        errList.AddError("Missing mandatory IDAT chunk");
+    }
+    if (!has_iend) {
+        errList.AddError("Missing mandatory IEND chunk");
+    }
+    if (ihdr.has_value() && ihdr->color_type == ColorType::IndexedColor && !plte.has_value()) {
+        errList.AddError("Missing mandatory PLTE chunk for IndexedColor image");
     }
 
     return ihdr.has_value();
